@@ -17,6 +17,8 @@ export type ShifterFactory = (ctx: BaseAudioContext) => Promise<PitchShifter>
 const LOAD_TIMEOUT_MS = 5000
 
 export const createPitchShifter: ShifterFactory = async (ctx) => {
+  // browsers leave audioWorklet out on plain http, localhost aside
+  if (!ctx.audioWorklet) throw new Error('Pitch shift needs an HTTPS address: browsers turn it off on plain HTTP')
   // If WASM is blocked (e.g. CSP) the factory never settles, so bound the wait
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {

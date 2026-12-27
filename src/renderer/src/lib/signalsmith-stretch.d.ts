@@ -4,5 +4,15 @@ declare module 'signalsmith-stretch' {
     schedule(change: { active?: boolean; semitones?: number; formantCompensation?: boolean }): void
     latency(): Promise<number>
   }
-  export default function SignalsmithStretch(ctx: BaseAudioContext): Promise<StretchNode>
+  const SignalsmithStretch: {
+    (ctx: BaseAudioContext): Promise<StretchNode>
+    // where to load the worklet from, instead of building it in the page
+    moduleUrl?: string
+  }
+  export default SignalsmithStretch
+}
+
+declare module 'signalsmith-stretch?url' {
+  const url: string
+  export default url
 }
