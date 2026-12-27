@@ -20,9 +20,10 @@
       ]
     },
     {
-      "description": "Not automerged: CI only builds the image and never runs the YourMT3, wav2vec2 or Whisper models. python/ymt3_compat.py keeps the YourMT3 code working on new versions. Before merging, run note transcription, lyrics alignment and Whisper with the new version and compare the results",
+      "description": "Not automerged: CI only builds the image and never runs the MuScriptor, wav2vec2 or Whisper models. python/notes_muscriptor.py uses private functions of muscriptor to load it in half precision. Before merging, run note transcription, lyrics alignment and Whisper with the new version and compare the results",
       "matchPackageNames": [
-        "transformers"
+        "transformers",
+        "muscriptor"
       ],
       "automerge": false
     },

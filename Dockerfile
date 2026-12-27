@@ -48,10 +48,18 @@ RUN case "$GPU" in \
  && /opt/venv/bin/pip install --upgrade pip wheel setuptools \
  && /opt/venv/bin/pip install "torch==${TORCH_VERSION}" "torchaudio==${TORCH_VERSION}" --index-url "$index"
 
+# the MuScriptor note model. Installed without its dependencies: it asks for
+# numpy 2, which the pinned demucs and librosa set does not use, and for a web
+# server that is not needed here. What its transcriber does import is in
+# requirements.txt, and it runs on numpy 1.26
+# renovate: datasource=pypi depName=muscriptor
+ARG MUSCRIPTOR_VERSION=0.4.0
+
 COPY docker/requirements.txt /tmp/requirements.txt
 RUN /opt/venv/bin/pip install -r /tmp/requirements.txt \
+ && /opt/venv/bin/pip install --no-deps "muscriptor==${MUSCRIPTOR_VERSION}" \
  && rm /tmp/requirements.txt \
- && GPU="$GPU" /opt/venv/bin/python -c "import os, torch, torchaudio, demucs, yt_dlp, packaging, onnxruntime, pytorch_lightning, transformers, mido, mir_eval, safetensors; gpu = os.environ['GPU']; build = torch.version.hip if gpu == 'rocm' else torch.version.cuda; assert build, 'pip replaced the ' + gpu + ' torch build'; print('torch', torch.__version__, gpu, build)"
+ && GPU="$GPU" /opt/venv/bin/python -c "import os, torch, torchaudio, demucs, yt_dlp, packaging, onnxruntime, transformers, mido, safetensors, muscriptor.transcription_model; gpu = os.environ['GPU']; build = torch.version.hip if gpu == 'rocm' else torch.version.cuda; assert build, 'pip replaced the ' + gpu + ' torch build'; print('torch', torch.__version__, gpu, build)"
 
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
 
