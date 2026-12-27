@@ -79,7 +79,7 @@ const HEIGHT = 168
 // tab is taller, so the fret numbers can be bigger
 const TAB_HEIGHT = 216
 
-function download(content: Uint8Array<ArrayBuffer> | string, name: string, type: string): void {
+function download(content: Uint8Array<ArrayBuffer> | string | Blob, name: string, type: string): void {
   const url = URL.createObjectURL(new Blob([content], { type }))
   const a = document.createElement('a')
   a.href = url
@@ -115,6 +115,8 @@ export function NoteRoll(props: Props): React.ReactElement {
   const tuning = tunings.find((t) => t.id === tuningIds[tuningKind]) ?? tunings[0]
   const tabView = view === 'tab' && !!tuning
   const [nowText, setNowText] = useState('')
+  const [packing, setPacking] = useState(false)
+  const [packError, setPackError] = useState<string | null>(null)
   const queueSeek = useFrameSeek(onSeek)
   const dragRef = useRef<{ x: number; at: number; active: boolean } | null>(null)
 
@@ -378,6 +380,17 @@ export function NoteRoll(props: Props): React.ReactElement {
     onSeek(Math.max(0, Math.min(span, ((x - translateX) / (plotW * zoom)) * span)))
   }
 
+  const exportFeedpak = (): void => {
+    if (packing || !window.stemkit.exportFeedpak) return
+    setPacking(true)
+    setPackError(null)
+    window.stemkit
+      .exportFeedpak(props.videoId, { guitar: tuningIds.guitar, bass: tuningIds.bass })
+      .then(({ blob, name }) => download(blob, name, 'application/zip'))
+      .catch((err) => setPackError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setPacking(false))
+  }
+
   const following = zoom > 1
   const label = STEM_INFO[stem]?.label ?? stem
 
@@ -537,6 +550,17 @@ export function NoteRoll(props: Props): React.ReactElement {
                 <DownloadIcon className="w-3.5 h-3.5" />
                 MIDI
               </button>
+              {window.stemkit.exportFeedpak && (
+                <button
+                  onClick={exportFeedpak}
+                  disabled={packing}
+                  title="Download the song for fee[dB]ack (Slopsmith): every guitar and bass note, fretted for the tunings picked here, with the stems, beats and lyrics"
+                  className="tap no-drag flex items-center justify-center gap-1 h-6 px-2 rounded-md bg-white/5 hover:bg-white/10 text-white/60 hover:text-white disabled:opacity-50 font-sans font-semibold transition-colors"
+                >
+                  <DownloadIcon className="w-3.5 h-3.5" />
+                  {packing ? 'Packing…' : 'fee[dB]ack'}
+                </button>
+              )}
             </span>
           </div>
         )}
@@ -570,10 +594,12 @@ export function NoteRoll(props: Props): React.ReactElement {
           )}
         </div>
       )}
-      {error && <p className="text-[11.5px] text-rose-300 mt-1.5">{error}</p>}
+      {(error || packError) && <p className="text-[11.5px] text-rose-300 mt-1.5">{error || packError}</p>}
       {data && (
         <p className="text-[10.5px] text-white/30 mt-1.5">
-          {data.model}, from the {label} stem. Separation leftovers and overtones can show up as extra notes.
+          {data.source === 'full mix'
+            ? `${data.model}, from the whole song. Notes can be missed, or land on the wrong instrument.`
+            : `${data.model}, from the ${label} stem. Separation leftovers and overtones can show up as extra notes.`}
           {tabView && ' Frets are a best guess at where a player would play each note.'}
         </p>
       )}

@@ -166,7 +166,7 @@ export interface ChordsEvent {
 export interface NotesEvent {
   videoId: string
   stem: string
-  // which note model: 'ymt3' or 'basic-pitch'
+  // which note model: 'muscriptor' or 'basic-pitch'
   model?: string
   running?: boolean
   ready?: boolean
@@ -456,6 +456,9 @@ export interface StemKitApi {
   getNotes?(videoId: string, stem: string, model?: string): Promise<NoteData | null>
   transcribe?(videoId: string, stem: string, model?: string): Promise<void>
   onNotesEvent?(cb: (ev: NotesEvent) => void): () => void
+  // web version only: the song as a feedpak for fee[dB]ack, with the guitar
+  // and bass notes fretted for the given tunings (ids from lib/tab.ts)
+  exportFeedpak?(videoId: string, tunings: { guitar: string; bass: string }): Promise<{ blob: Blob; name: string }>
   // web version only: lyrics found online and timed to the singing
   getLyrics?(videoId: string): Promise<LyricsData | null>
   // hint overrides the stored artist/track when a search found nothing

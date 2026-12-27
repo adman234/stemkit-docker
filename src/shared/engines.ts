@@ -97,7 +97,7 @@ export function optionBlurb(id: OptionId, engine: EngineId): string {
 
 /* ---------- model checkpoints ---------- */
 
-export type ModelId = 'vocals' | 'sw' | 'drumsep' | 'chords' | 'notes' | 'notes-ymt3' | 'lyrics' | 'whisper'
+export type ModelId = 'vocals' | 'sw' | 'drumsep' | 'chords' | 'notes' | 'notes-muscriptor' | 'lyrics' | 'whisper'
 
 export const MODELS: Record<ModelId, { name: string; sizeMb: number }> = {
   vocals: { name: 'Studio vocals (Mel-Band Roformer)', sizeMb: 913 },
@@ -105,7 +105,7 @@ export const MODELS: Record<ModelId, { name: string; sizeMb: number }> = {
   drumsep: { name: 'Drum kit (MDX23C DrumSep)', sizeMb: 438 },
   chords: { name: 'Key and chords (BTC)', sizeMb: 12 },
   notes: { name: 'Note transcription (Basic Pitch)', sizeMb: 1 },
-  'notes-ymt3': { name: 'Note transcription (YourMT3+)', sizeMb: 536 },
+  'notes-muscriptor': { name: 'Note transcription (MuScriptor large)', sizeMb: 5466 },
   lyrics: { name: 'Lyrics alignment (wav2vec2)', sizeMb: 378 },
   whisper: { name: 'Lyrics transcription (Whisper large-v3 turbo)', sizeMb: 1622 }
 }
@@ -115,9 +115,9 @@ export const TRANSCRIBABLE: StemId[] = ['guitar', 'bass', 'piano', 'vocals', 'ot
 
 /* ---------- note transcription models ---------- */
 
-/* two models read notes out of a stem: a heavy, accurate one and a light,
-   rough one. The player can switch between them per stem. */
-export type NoteModelId = 'ymt3' | 'basic-pitch'
+/* two models read notes: a heavy, accurate one and a light, rough one. The
+   player can switch between them per stem. */
+export type NoteModelId = 'muscriptor' | 'basic-pitch'
 
 export interface NoteModelInfo {
   id: NoteModelId
@@ -127,26 +127,32 @@ export interface NoteModelInfo {
   model: ModelId
   // the heavy one wants a GPU and a big download; the light one runs on the CPU
   heavy: boolean
+  // it listens to the whole song and fills in every stem in one run, where
+  // the other is given one stem at a time
+  wholeSong: boolean
 }
 
 export const NOTE_MODELS: NoteModelInfo[] = [
   {
-    id: 'ymt3',
-    name: 'YourMT3+',
-    blurb: 'A multi-instrument transcription model, much more accurate. Slower, and a larger one-time download.',
-    model: 'notes-ymt3',
-    heavy: true
+    id: 'muscriptor',
+    name: 'MuScriptor',
+    blurb:
+      'Listens to the whole song and writes the notes of every stem in one run. Much more accurate, but slower, with a large one-time download that needs a free Hugging Face token.',
+    model: 'notes-muscriptor',
+    heavy: true,
+    wholeSong: true
   },
   {
     id: 'basic-pitch',
     name: 'Basic Pitch',
     blurb: "Spotify's light model. Fast and tiny, but rougher, with stray octaves and ghost notes.",
     model: 'notes',
-    heavy: false
+    heavy: false,
+    wholeSong: false
   }
 ]
 
-export const DEFAULT_NOTE_MODEL: NoteModelId = 'ymt3'
+export const DEFAULT_NOTE_MODEL: NoteModelId = 'muscriptor'
 
 export function noteModelInfo(id: string | undefined): NoteModelInfo {
   return NOTE_MODELS.find((m) => m.id === id) ?? NOTE_MODELS[0]

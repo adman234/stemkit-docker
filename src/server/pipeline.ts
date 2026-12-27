@@ -27,6 +27,7 @@ import { STEM_FORMAT, compressStem, flacCopy } from './storage'
 import {
   chordsScript,
   ensureModel,
+  modelError,
   modelReady,
   getStatus,
   hasGpuAcceleration,
@@ -34,7 +35,7 @@ import {
   modelsDir,
   msstScript,
   notesScript,
-  notesYmt3Script,
+  notesMuscriptorScript,
   roformerScript,
   separateScript,
   userDataDir,
@@ -279,51 +280,80 @@ export function notesStems(videoId: string): string[] {
 
 const noteJobs = new Set<string>()
 
-/* transcribes one stem of a song already in the library into notes with the
-   chosen model. Basic Pitch is seconds on the CPU; YourMT3+ is minutes, and
-   wants the GPU when there is one */
+/* the whole song as audio: what it was split from, or, when that was not kept,
+   its stems, which add back up to it */
+export function songAudio(videoId: string): string[] {
+  const source = sourceFile(videoId)
+  if (source) return [source]
+  const song = loadSongs().find((s) => s.videoId === videoId)
+  return (song ? stemsFor(song) : []).map((s) => stemFile(videoId, s)).filter((f): f is string => f !== null)
+}
+
+/* transcribes a song already in the library into notes with the chosen model.
+   Basic Pitch reads one stem, in seconds on the CPU. MuScriptor listens to the
+   whole song, takes minutes, wants the GPU when there is one, and leaves notes
+   for every stem, so asking for one part gets the rest as well */
 export async function transcribe(
   videoId: string,
   stem: string,
   model: NoteModelId = DEFAULT_NOTE_MODEL
 ): Promise<void> {
   const info = noteModelInfo(model)
-  const tag = `${videoId}:${stem}:${info.id}`
+  const tag = info.wholeSong ? `${videoId}:${info.id}` : `${videoId}:${stem}:${info.id}`
   if (noteJobs.has(tag)) return
   const fail = (error: string): void => broadcast('notes:event', { videoId, stem, model: info.id, error })
   if (!existsSync(songDir(videoId))) return fail('That song is not in the library')
   if (!(TRANSCRIBABLE as string[]).includes(stem)) return fail(`The ${stem} stem cannot be transcribed`)
   const input = stemFile(videoId, stem)
   if (!input) return fail(`This song has no ${stem} stem`)
+  const covered = info.wholeSong ? TRANSCRIBABLE.filter((s) => stemFile(videoId, s) !== null) : [stem]
+  const tell = (state: { running?: boolean; ready?: boolean; error?: string }): void => {
+    for (const s of covered) broadcast('notes:event', { videoId, stem: s, model: info.id, ...state })
+  }
   noteJobs.add(tag)
-  broadcast('notes:event', { videoId, stem, model: info.id, running: true })
+  tell({ running: true })
   try {
     const ok = await ensureModel(info.model)
-    if (!ok) throw new Error(`Could not download the ${info.name} model`)
+    if (!ok) throw new Error(modelError(info.model) ?? `Could not download the ${info.name} model`)
     // only the heavy, torch-based model runs on the GPU; Basic Pitch is ONNX
     // on the CPU and takes no device flag
     const gpu = info.heavy && loadSettings().gpuSplit && (await hasGpuAcceleration())
-    const args = [
-      info.id === 'ymt3' ? notesYmt3Script() : notesScript(),
-      '--input',
-      input,
-      '--out',
-      notesPath(videoId, stem, info.id),
-      '--ckpt-dir',
-      modelsDir(),
-      '--stem',
-      stem,
-      '--source',
-      `stem: ${stem}`
-    ]
-    if (info.heavy) args.push('--device', gpu ? 'cuda' : 'cpu')
+    const args = info.wholeSong
+      ? [
+          notesMuscriptorScript(),
+          '--input',
+          ...songAudio(videoId),
+          '--out-dir',
+          songDir(videoId),
+          '--stems',
+          ...covered,
+          '--ckpt-dir',
+          modelsDir(),
+          '--source',
+          'full mix',
+          '--device',
+          gpu ? 'cuda' : 'cpu'
+        ]
+      : [
+          notesScript(),
+          '--input',
+          input,
+          '--out',
+          notesPath(videoId, stem, info.id),
+          '--ckpt-dir',
+          modelsDir(),
+          '--stem',
+          stem,
+          '--source',
+          `stem: ${stem}`
+        ]
     const run = (): Promise<void> =>
       runProcess({ videoId, tag: 'notes', cancelled: false, standalone: true }, venvPython(), args)
     await (info.heavy ? withEngine(run) : run())
-    broadcast('notes:event', { videoId, stem, model: info.id, ready: true })
+    tell({ ready: true })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    fail(message)
+    tell({ error: message })
     console.error(`[notes] ${videoId} ${stem} (${info.id}): ${message}`)
   } finally {
     noteJobs.delete(tag)
@@ -627,7 +657,7 @@ interface ActiveJob {
 const jobs = new Map<string, ActiveJob>()
 
 /* STEMKIT_MAX_JOBS caps how many torch processes run at once: separations,
-   and the chord, YourMT3 and lyrics-alignment runs started on their own. Each
+   and the chord, MuScriptor and lyrics-alignment runs started on their own. Each
    of those loads a model of its own onto the GPU, so leaving the extras
    uncapped is how two splits plus their automatic lyrics run out of VRAM.
    Work a split does inside its slot (its chords, its key) needs no second one */

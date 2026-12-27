@@ -275,6 +275,15 @@ const api: StemKitApi = {
     await request('POST', `/api/songs/${encodeURIComponent(videoId)}/notes/${encodeURIComponent(stem)}${q}`)
   },
   onNotesEvent: (cb) => subscribe<NotesEvent>('notes:event', cb),
+  exportFeedpak: async (videoId, tunings) => {
+    const res = await fetch(`/api/songs/${encodeURIComponent(videoId)}/feedpak?${new URLSearchParams(tunings)}`)
+    if (!res.ok) {
+      const data = (await res.json().catch(() => null)) as { error?: string } | null
+      throw new Error(data?.error || `The export failed (HTTP ${res.status})`)
+    }
+    const name = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('Content-Disposition') ?? '')?.[1]
+    return { blob: await res.blob(), name: name ? decodeURIComponent(name) : `${videoId}.feedpak` }
+  },
   getLyrics: async (videoId) => {
     try {
       return await request<LyricsData>('GET', `/api/songs/${encodeURIComponent(videoId)}/lyrics`)

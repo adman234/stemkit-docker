@@ -55,6 +55,7 @@ import {
   transcodeToAac
 } from '../main/library'
 import { beginExport, endExport, exportBundle, exportFiles, exportUploadPath, sweepExports, writeExportFile } from './exports'
+import { NothingToExport, exportFeedpak } from './feedpak-export'
 import { detectKey } from './key'
 import { STEM_FORMATS, STEM_FORMAT_SETTING, wavCopy } from './storage'
 import {
@@ -300,6 +301,34 @@ route('GET', '/api/songs/:videoId/notes/:stem', async (_req, _res, params, url) 
 route('POST', '/api/songs/:videoId/notes/:stem', async (_req, _res, params, url) => {
   void transcribe(videoIdParam(params), transcribableParam(params), noteModelParam(url))
   return null
+})
+
+/* the song as a feedpak for fee[dB]ack. ?guitar= and ?bass= are the tunings
+   picked in the player */
+route('GET', '/api/songs/:videoId/feedpak', async (_req, res, params, url) => {
+  const videoId = videoIdParam(params)
+  const pack = await exportFeedpak(videoId, {
+    guitar: url.searchParams.get('guitar') ?? undefined,
+    bass: url.searchParams.get('bass') ?? undefined
+  }).catch((err) => {
+    if (err instanceof NothingToExport) throw new HttpError(400, err.message)
+    throw err
+  })
+  try {
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Length': zipSize(pack.entries),
+      'Content-Disposition': attachment(pack.name),
+      'Cache-Control': 'no-store'
+    })
+    await writeZip(res, pack.entries)
+    res.end()
+  } catch (err) {
+    console.error(`[feedpak] ${videoId}: ${err instanceof Error ? err.message : String(err)}`)
+    res.destroy()
+  } finally {
+    pack.release()
+  }
 })
 
 route('GET', '/api/songs/:videoId/lyrics', async (_req, _res, params) => {

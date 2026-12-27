@@ -35,6 +35,23 @@ export function exportsRoot(): string {
   return join(songsDir(), '.exports')
 }
 
+/* scratch for something built and sent within one request, kept from the sweep
+   until it is released */
+const held = new Set<string>()
+
+export function holdScratch(): { dir: string; release: () => void } {
+  const dir = join(exportsRoot(), randomUUID())
+  held.add(dir)
+  mkdirSync(dir, { recursive: true })
+  return {
+    dir,
+    release: () => {
+      held.delete(dir)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+}
+
 export function beginExport(kind: 'file' | 'folder', name: string, format: 'wav' | 'aac'): ExportBundle {
   sweepExports()
   const ext = format === 'aac' ? 'm4a' : 'wav'
@@ -114,7 +131,7 @@ export function sweepExports(now = Date.now()): void {
   // folders left behind by a restart
   const root = exportsRoot()
   if (!existsSync(root)) return
-  const live = new Set([...bundles.values()].map((b) => b.dir))
+  const live = new Set([...held, ...[...bundles.values()].map((b) => b.dir)])
   for (const entry of readdirSync(root)) {
     const dir = join(root, entry)
     if (!live.has(dir)) rmSync(dir, { recursive: true, force: true })

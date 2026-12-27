@@ -33,9 +33,12 @@ the desktop app, use [upstream's releases](https://github.com/danielravina/stemk
 - **Note transcription and tab** of the guitar, bass, piano, vocal or other stem under
   the player: guitar and bass parts as scrolling tab in a choice of tunings, every stem
   as a piano roll, a top line view that picks the lead out of a guitar part, bends
-  marked, and text tab and MIDI downloads. Two models to choose between: YourMT3+ (the
-  default, a multi-instrument transformer, more accurate) and Spotify's lighter Basic
-  Pitch.
+  marked, and text tab and MIDI downloads. Two models to choose between: MuScriptor (the
+  default, which hears the whole song and writes every part in one run) and Spotify's
+  lighter Basic Pitch.
+- **Export to fee[dB]ack** (once Slopsmith): one button packs the guitar and bass notes,
+  the stems, the beats, the lyrics and the cover into a `.feedpak` to play along to. See
+  [Playing a song in fee[dB]ack](#playing-a-song-in-feedback).
 - **Sing-along lyrics**: an option on the add-song screen (off by default) finds the
   lyrics on LRCLIB and times them to the singing with a small alignment model on the
   vocals stem, word by word. When nobody has the lyrics, Whisper writes them down from the
@@ -102,7 +105,8 @@ driver loaded. This image has not been tested on AMD hardware yet.
 | `STEMKIT_PASSWORD` | empty | Turns on HTTP basic auth. There is no login otherwise, so keep the port on your LAN or behind a reverse proxy |
 | `STEMKIT_USERNAME` | empty | Username for basic auth. Empty accepts any username |
 | `STEMKIT_ALLOWED_HOSTS` | empty | Only checked when there is no password. Without one, the server answers to IP addresses, `localhost`, bare names like `tower`, and names ending in `.local`, `.lan`, `.home`, `.home.arpa` or `.internal`; any other name gets a 421, which stops a website from re-pointing its own name at your server (DNS rebinding). If you reach StemKit through a reverse proxy at a public name, list it here, comma separated (`stemkit.example.com`, or `.example.com` for a whole domain). `*` turns the check off |
-| `STEMKIT_MAX_JOBS` | `2` | How many GPU jobs run at once: splits, and chord, YourMT3 note and lyrics-alignment runs started on their own. Lower it if a small card runs out of memory |
+| `STEMKIT_MAX_JOBS` | `2` | How many GPU jobs run at once: splits, and chord, MuScriptor note and lyrics-alignment runs started on their own. Lower it if a small card runs out of memory |
+| `HF_TOKEN` | empty | A Hugging Face read token, only needed to download the MuScriptor note model once. See [Setting up MuScriptor](#setting-up-muscriptor) |
 | `YTDLP_AUTO_UPDATE` | `true` | Installs the newest yt-dlp into `/config/python-overrides` at start |
 | `STEMKIT_ATTENTION` | `efficient` | CUDA attention kernel for the studio vocals model: `efficient`, `flash` or `math` |
 | `STEMKIT_MAX_UPLOAD_MB` | `1024` | Largest audio file the upload button accepts |
@@ -127,7 +131,7 @@ The add song panel picks the engine, the instruments and a few options per song.
 | Key and chords | BTC chord recognition marks the chords on a timeline and names the key. It listens to the harmonic stems, not the full mix | | +5 s | about 0.6 GB | 12 MB |
 | Sync lyrics | Finds the lyrics on LRCLIB and times them to the singing with wav2vec2 on the vocals stem. Off by default; needs the vocals stem | | +10 s | about 1 GB | 378 MB |
 | Lyrics transcription | Whisper large-v3 turbo writes the words down from the vocals stem when LRCLIB has none, and times lyrics in other scripts. Fetched the first time it is needed | | not measured on a GPU; about 7 min for a 3.5 min song on a 4-core CPU | not measured; 2 to 3.5 GB of RAM on the CPU | 1622 MB |
-| Notes (YourMT3+) | The default note model: a multi-instrument transformer. Accurate, GPU-friendly, from the player after the split | | about 20 s per stem | about 2 GB | 536 MB |
+| Notes (MuScriptor) | The default note model: a multi-instrument transformer that hears the whole song and fills in every stem in one run, from the player after the split. Wants a GPU | | not measured yet | about 3.2 GB | 5466 MB, with a [free token](#setting-up-muscriptor) |
 | Notes (Basic Pitch) | Spotify's light note model. Fast, tiny, rougher. Runs on the CPU | | a few seconds | none | 0.2 MB |
 
 Scores are the median SDR over the 50 MUSDB18 test clips, averaged over vocals, drums,
@@ -140,13 +144,13 @@ Chord detection reads pop, rock and folk well and struggles with dense or ambigu
 material, where the key confidence shown in the player drops. Guitar shapes come from a
 trimmed copy of [chords-db](https://github.com/tombatossals/chords-db) (MIT).
 
-Note transcription has two models, switched under the roll. **YourMT3+** (the default) is
-the multi-instrument transformer from [Chang et al., MLSP 2024](https://github.com/mimbres/YourMT3);
-`python/notes_ymt3.py` runs its YPTF.MoE+Multi checkpoint, fetching the model code at a
-pinned revision from the authors' [Hugging Face Space](https://huggingface.co/spaces/mimbres/YourMT3)
-(Apache 2.0) on first use. **Basic Pitch** ([Spotify](https://github.com/spotify/basic-pitch),
+Note transcription has two models, switched under the roll. **MuScriptor** (the default) is
+the multi-instrument model from [Kyutai and Mirelo](https://github.com/muscriptor/muscriptor);
+`python/notes_muscriptor.py` runs its large checkpoint. It listens to the whole song
+rather than one stem and names the instrument behind every note, so one run writes the
+guitar, bass, piano, vocal and other parts together. **Basic Pitch** ([Spotify](https://github.com/spotify/basic-pitch),
 Apache 2.0) is the lighter alternative; `python/notes.py` carries a trimmed copy of its
-decoding. YourMT3+ is more accurate and reads polyphony and several instruments; Basic
+decoding. MuScriptor is more accurate and reads polyphony and several instruments; Basic
 Pitch is faster and tinier but leaves more stray octaves and ghost notes. Each model's
 notes are kept in their own file, so a stem can be read by both. There is no separate
 lead guitar stem, so **Top line** keeps the highest note at each moment, which on a
@@ -176,6 +180,37 @@ the tuning from the menu (standard, drop D, half step down, D standard, drop C; 
 string bass), and it is remembered per song. **Tab** downloads it as text in 4/4 bars of
 sixteenths on the song's beat grid, with a time stamp per line and long rests left out.
 Bar lines start on the first beat found, which is not always the downbeat.
+
+### Setting up MuScriptor
+
+The weights are free for non-commercial use, but Hugging Face only hands them to an
+account that has accepted their license:
+
+1. Sign in to Hugging Face and accept the license on
+   [the model's page](https://huggingface.co/MuScriptor/muscriptor-large).
+2. Make a token with read access under
+   [Settings, Access Tokens](https://huggingface.co/settings/tokens). A fine-grained token
+   also needs access to public gated repositories.
+3. Set it as `HF_TOKEN` on the container and restart it. It is sent to huggingface.co only,
+   for this download only.
+
+The model downloads the first time a song is transcribed, or ahead of time from Settings.
+The token can be removed afterwards. Without one, pick Basic Pitch.
+
+### Playing a song in fee[dB]ack
+
+1. Split the song with the **Best** engine, all six instruments, and **Key and chords** on:
+   the chord pass is what puts the beat grid in the chart. Turn on **Sync lyrics** if you
+   want the words too.
+2. Open it, pick **MuScriptor** under Notes and transcribe the guitar or the bass. Both
+   come out of the same run.
+3. Pick the tuning for each part. The frets are worked out for it, so this matters most.
+4. Press **fee[dB]ack** and put the `.feedpak` in your song folder.
+
+The chart holds every note of the part, whether or not Top line is on. It is a draft: the
+notes come from a model, frets and strings are a best guess, bars are counted in fours from
+the first beat, and there are no slides, hammer-ons or palm mutes. fee[dB]ack's own editor
+can fix what is wrong. A part no model has read is left out.
 
 ## Video playback
 
@@ -236,6 +271,5 @@ Developing the web version: `npm run web:build` builds the UI into `out/web` and
 ## License
 
 MIT, as upstream. See [LICENSE](LICENSE). The bundled and fetched models keep their own
-licenses: YourMT3+ model code from the authors' Hugging Face Space (Apache 2.0, the
-GitHub repo is GPL and is not used), Basic Pitch (Apache 2.0), wav2vec2 (Apache 2.0), Whisper (MIT),
+licenses: MuScriptor (code MIT, weights CC BY-NC 4.0, so not for commercial use), Basic Pitch (Apache 2.0), wav2vec2 (Apache 2.0), Whisper (MIT),
 and lyrics from LRCLIB. Checkpoints are downloaded at runtime, not redistributed here.

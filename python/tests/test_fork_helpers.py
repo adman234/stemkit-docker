@@ -17,6 +17,7 @@ sys.path.insert(0, str(PYTHON_DIR))
 
 import lyrics_align as la  # noqa: E402
 import notes  # noqa: E402
+import notes_muscriptor as nm  # noqa: E402
 from wavio import read_wav  # noqa: E402
 
 
@@ -134,6 +135,46 @@ class ForceAlignTest(unittest.TestCase):
         self.assertLessEqual(out[1]["start"], out[2]["start"])
         for w in out:
             self.assertGreater(w["end"], w["start"])
+
+
+class MuscriptorTest(unittest.TestCase):
+    ALL = ["guitar", "bass", "piano", "vocals", "other"]
+
+    def test_notes_go_to_the_stem_of_their_instrument(self):
+        played = [
+            ("distorted_electric_guitar", 45, 1.0, 1.5),
+            ("acoustic_guitar", 40, 0.5, 0.9),
+            ("electric_bass", 28, 0.0, 0.4),
+            ("voice", 60, 2.0, 2.5),
+            ("violin", 76, 2.0, 2.5),
+            ("drums", 36, 0.0, 0.1),
+        ]
+        out = nm.notes_by_stem(played, self.ALL, 10)
+        self.assertEqual([n["pitch"] for n in out["guitar"]], [40, 45], "in order of time")
+        self.assertEqual([n["pitch"] for n in out["bass"]], [28])
+        self.assertEqual([n["pitch"] for n in out["vocals"]], [60])
+        self.assertEqual([n["pitch"] for n in out["other"]], [76])
+        self.assertEqual(out["piano"], [])
+
+    def test_a_four_stem_split_keeps_the_guitar_on_other(self):
+        out = nm.notes_by_stem([("clean_electric_guitar", 50, 0, 1), ("voice", 60, 0, 1)], ["bass", "other"], 10)
+        self.assertEqual([n["pitch"] for n in out["other"]], [50, 60])
+        self.assertEqual(nm.notes_by_stem([("voice", 60, 0, 1)], ["bass"], 10), {"bass": []})
+
+    def test_notes_stay_inside_the_song_and_are_never_empty(self):
+        out = nm.notes_by_stem([("voice", 60, 9.5, 12), ("voice", 61, 3, 3), ("voice", 62, 11, 12)], ["vocals"], 10)
+        self.assertEqual([(n["start"], n["end"]) for n in out["vocals"]], [(3, 3.03), (9.5, 10)])
+
+    def test_stems_are_added_back_together(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = str(Path(tmp) / "a.wav"), str(Path(tmp) / "b.wav")
+            float_wav(a, np.full((2, 100), 0.25, np.float32), 44100)
+            float_wav(b, np.full((2, 60), 0.5, np.float32), 44100)
+            for order in ([a, b], [b, a]):
+                audio, rate = nm.mix_down(order)
+                self.assertEqual((len(audio), rate), (100, 44100))
+                np.testing.assert_allclose(audio[:60], 0.75)
+                np.testing.assert_allclose(audio[60:], 0.25)
 
 
 class NotesTest(unittest.TestCase):

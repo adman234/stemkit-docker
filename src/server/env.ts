@@ -99,8 +99,8 @@ export function notesScript(): string {
   return join(APP_DIR, 'python', 'notes.py')
 }
 
-export function notesYmt3Script(): string {
-  return join(APP_DIR, 'python', 'notes_ymt3.py')
+export function notesMuscriptorScript(): string {
+  return join(APP_DIR, 'python', 'notes_muscriptor.py')
 }
 
 export function lyricsAlignScript(): string {
@@ -396,7 +396,8 @@ export async function downloadTo(
   dest: string,
   label: string,
   onProgress?: (pct: number) => void,
-  sha256?: string
+  sha256?: string,
+  token?: string
 ): Promise<void> {
   // download into <dest>.part so an interrupted fetch can resume and a
   // partial file is never mistaken for the real one; rename on success
@@ -404,7 +405,12 @@ export async function downloadTo(
   const base = existsSync(part) ? statSync(part).size : 0
   const res = await fetch(url, {
     redirect: 'follow',
-    headers: base > 0 ? { Range: `bytes=${base}-` } : {}
+    // fetch drops Authorization when a redirect leaves the site, so the token
+    // never reaches the storage host the file is really served from
+    headers: {
+      ...(base > 0 ? { Range: `bytes=${base}-` } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    }
   })
   if (res.status === 416 && base > 0) {
     // the .part already holds the whole file (killed right before the rename)
@@ -582,6 +588,8 @@ interface ModelFile {
   file: string
   url: string
   sha256: string
+  // the page where its license has to be accepted before HF_TOKEN can fetch it
+  gated?: string
 }
 
 /* a model that is more than one file (Whisper: weights, config, tokenizer)
@@ -608,13 +616,13 @@ const MODEL_FILES: Record<Exclude<ModelId, 'vocals'>, ModelFile & { extra?: Mode
     url: 'https://raw.githubusercontent.com/spotify/basic-pitch/v0.4.0/basic_pitch/saved_models/icassp_2022/nmp.onnx',
     sha256: '2c3c1d144bfa61ad236e92e169c13535c880469a12a047d4e73451f2c059a0ec'
   },
-  // the YPTF.MoE+Multi (noPS) checkpoint from the authors' Hugging Face Space,
-  // pinned so a change there cannot swap what runs here. The model code is
-  // fetched separately by notes_ymt3.py on first use (same revision)
-  'notes-ymt3': {
-    file: 'yourmt3-yptf-moe-multi-nops.ckpt',
-    url: 'https://huggingface.co/spaces/mimbres/YourMT3/resolve/5e66c1ea173a8186e0d20432b841d3180cc015b5/amt/logs/2024/mc13_256_g4_all_v7_mt3f_sqr_rms_moe_wf4_n8k2_silu_rope_rp_b36_nops/checkpoints/last.ckpt',
-    sha256: 'ae38e415c79efd5592dcb9b658cdb99ddb11d4c4e1eaa364cab04a052473fc25'
+  // MuScriptor large, pinned. CC BY-NC 4.0 and gated: Hugging Face only hands
+  // it to an account that accepted the license, hence the token
+  'notes-muscriptor': {
+    file: 'muscriptor-large.safetensors',
+    url: 'https://huggingface.co/MuScriptor/muscriptor-large/resolve/8809fdfbed2affa7ade94a7059e746e3880720e7/model.safetensors',
+    sha256: 'ac4eb6ea87dfc26b6ca6b954c6b967ab87ad4c7d08e078b25214f13ed051f397',
+    gated: 'https://huggingface.co/MuScriptor/muscriptor-large'
   },
   // facebook/wav2vec2-base-960h, pinned, for lyrics forced alignment
   lyrics: {
@@ -645,6 +653,20 @@ const MODEL_FILES: Record<Exclude<ModelId, 'vocals'>, ModelFile & { extra?: Mode
 
 const modelPromises = new Map<ModelId, Promise<boolean>>()
 const modelProgress = new Map<ModelId, number>()
+// why the last download of a model failed, for the message in the player
+const modelErrors = new Map<ModelId, string>()
+
+export function modelError(id: ModelId): string | undefined {
+  return modelErrors.get(id)
+}
+
+/* says what to do about a gated model Hugging Face will not hand over */
+export function gatedHelp(name: string, page: string, hasToken: boolean): string {
+  return hasToken
+    ? `Hugging Face refused the ${name} download. Accept the license at ${page} with the account HF_TOKEN belongs to, and check the token can read gated models`
+    : `${name} needs a Hugging Face token. Accept the license at ${page}, make a read token, and set it as HF_TOKEN on the container`
+}
+
 const modelListeners = new Map<ModelId, Set<(pct: number) => void>>()
 
 function modelPath(id: ModelId): string {
@@ -669,6 +691,10 @@ export function ensureModel(id: ModelId, onProgress?: (pct: number) => void): Pr
   if (!promise) {
     const { name, sizeMb } = MODELS[id]
     promise = (async () => {
+      modelErrors.delete(id)
+      const { gated } = MODEL_FILES[id]
+      const token = gated ? process.env.HF_TOKEN?.trim() : undefined
+      if (gated && !token) throw new Error(gatedHelp(name, gated, false))
       mkdirSync(dirname(modelPath(id)), { recursive: true })
       sendEnvEvent(`Downloading ${name} (${sizeMb} MB, one time)`)
       for (const f of MODEL_FILES[id].extra ?? []) {
@@ -683,12 +709,17 @@ export function ensureModel(id: ModelId, onProgress?: (pct: number) => void): Pr
           modelProgress.set(id, pct)
           for (const listener of modelListeners.get(id) ?? []) listener(pct)
         },
-        MODEL_FILES[id].sha256
-      )
+        MODEL_FILES[id].sha256,
+        token
+      ).catch((err) => {
+        if (gated && /HTTP 40[13]\b/.test(String(err))) throw new Error(gatedHelp(name, gated, true))
+        throw err
+      })
       sendEnvEvent(`${name} ready`, 'success')
       return true
     })()
       .catch((err) => {
+        modelErrors.set(id, err instanceof Error ? err.message : String(err))
         sendEnvEvent(
           `${name} download failed: ${err instanceof Error ? err.message : String(err)}. It will retry on the next split.`,
           'error'
