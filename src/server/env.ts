@@ -673,6 +673,24 @@ function modelPath(id: ModelId): string {
   return id === 'vocals' ? vocalsEnginePath() : join(modelsDir(), MODEL_FILES[id].file)
 }
 
+/* STEMKIT_TRANSCRIBE_URL: a server that writes lyrics down instead of the
+   Whisper in this container. Set in the container, never from the web page:
+   whoever can set it decides where the server sends requests and vocals.
+   Any HTTP answer counts as up; the transcription itself reports the rest */
+export async function transcribeServerUp(): Promise<boolean> {
+  const set = process.env.STEMKIT_TRANSCRIBE_URL?.trim()
+  if (!set) return false
+  try {
+    const url = new URL(/^https?:\/\//i.test(set) ? set : `http://${set}`)
+    const res = await fetch(url.origin, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(5000) })
+    await res.body?.cancel()
+    return true
+  } catch (err) {
+    console.warn(`[lyrics] the transcription server does not answer, using Whisper here: ${err instanceof Error ? err.message : err}`)
+    return false
+  }
+}
+
 /* the model is on disk, without fetching it if not */
 export function modelReady(id: ModelId): boolean {
   return existsSync(modelPath(id))

@@ -109,6 +109,10 @@ driver loaded. This image has not been tested on AMD hardware yet.
 | `HF_TOKEN` | empty | A Hugging Face read token, only needed to download the MuScriptor note model once. See [Setting up MuScriptor](#setting-up-muscriptor) |
 | `YTDLP_AUTO_UPDATE` | `true` | Installs the newest yt-dlp into `/config/python-overrides` at start |
 | `STEMKIT_ATTENTION` | `efficient` | CUDA attention kernel for the studio vocals model: `efficient`, `flash` or `math` |
+| `STEMKIT_TRANSCRIBE_URL` | empty | A server that writes lyrics down instead of the built-in Whisper, such as `http://192.168.1.10:9000`. See [Transcription server](#transcription-server) |
+| `STEMKIT_TRANSCRIBE_MODEL` | empty | Model name to ask that server for. Empty sends `whisper-1`; some servers ignore it |
+| `STEMKIT_TRANSCRIBE_KEY` | empty | API key for that server, if it needs one |
+| `STEMKIT_TRANSCRIBE_TIMEOUT` | `600` | Seconds to wait for that server, including its queue |
 | `STEMKIT_MAX_UPLOAD_MB` | `1024` | Largest audio file the upload button accepts |
 | `STEMKIT_KEEP_DAYS` | unset | Removes songs that have not been played for this many days. Empty or `0` keeps them forever |
 | `STEMKIT_SONGS` / `STEMKIT_MODELS` | under `/config` | Move the library or the model downloads to another volume |
@@ -170,6 +174,18 @@ timed with [Whisper large-v3 turbo](https://huggingface.co/openai/whisper-large-
 (MIT) instead. It also writes the words down from the vocals when LRCLIB has nothing;
 expect some wrong words there. **Wrong song?** in the player lists the other matches,
 searches by artist and title, and can start a transcription.
+
+### Transcription server
+
+Set `STEMKIT_TRANSCRIBE_URL` to have another machine do that listening. Any server with
+OpenAI's `/v1/audio/transcriptions` and its `verbose_json` format works, for example
+[Subgen](https://github.com/McCloudS/subgen). The vocals stem is sent to it, so use a
+server you trust, and plain `http` only on your own network.
+
+- Word times from the server are used when it sends them. When it only sends line times,
+  wav2vec2 times the words; in a script wav2vec2 cannot spell they are spread over the line.
+- If the server does not answer, the built-in Whisper is used and downloaded if needed.
+  While the server answers, Whisper is not downloaded.
 
 The guitar, other and bass stems open as **Tab**. The transcription has pitches, not
 strings, so `src/renderer/src/lib/tab.ts` picks a string and fret for every note the way
