@@ -21,6 +21,11 @@ With --whisper, Whisper large-v3 turbo (MIT) is used as well:
     lined up letter by letter against the lyrics, and the lyrics take the
     times of the letters that match.
 
+With --server, a transcription server (STEMKIT_TRANSCRIBE_URL, any server with
+OpenAI's /v1/audio/transcriptions) is asked first, and Whisper here is only
+used when that fails. A server that gives no word times gets them from
+wav2vec2, or spread over the line where that can't spell the words.
+
 Lines nothing could follow keep the line's own times with the words spread
 evenly, and are marked estimated. Progress is printed as JSON lines like the
 other scripts.
@@ -29,13 +34,18 @@ other scripts.
 import argparse
 import copy
 import difflib
+import io
 import json
 import os
 import re
 import sys
 import time
 import unicodedata
+import urllib.error
+import urllib.request
+import uuid
 import warnings
+import wave
 import zlib
 
 import numpy as np
@@ -874,6 +884,127 @@ def apply_guided(lines, heard, only_estimated):
     return fixed
 
 
+# ---------- a transcription server ----------
+
+
+def server_endpoint(url):
+    """the address as it was set, completed to the transcriptions endpoint"""
+    url = url.strip().rstrip("/")
+    if not re.match(r"https?://", url, re.I):
+        url = "http://" + url
+    if url.endswith("/audio/transcriptions"):
+        return url
+    return url + ("/audio/transcriptions" if re.search(r"/v\d+$", url) else "/v1/audio/transcriptions")
+
+
+def pieces(text):
+    """the words of a line; one per character in a script without spaces"""
+    return [c for w in text.split() for c in (list(w) if CJK.search(w) else [w])]
+
+
+def server_words(reply):
+    """(words with times, whether those times were heard, language) from a
+    verbose_json reply. A server with line times only gets its words spread
+    over each line; "line" marks which line a word came from"""
+    language = reply.get("language") or None
+    words = []
+    for w in reply.get("words") or []:
+        text = str(w.get("word") or w.get("text") or "").strip()
+        if text and w.get("start") is not None and w.get("end") is not None:
+            words.append({"start": float(w["start"]), "end": float(w["end"]), "text": text})
+    if words:
+        return words, True, language
+    for n, seg in enumerate(reply.get("segments") or []):
+        text = " ".join(str(seg.get("text") or "").split())
+        start, end = float(seg.get("start") or 0), float(seg.get("end") or 0)
+        if not sung(text) or end <= start or repetitive(text) or made_up(text, end - start):
+            continue
+        words.extend(dict(w, line=n) for w in spread(pieces(text), start, end))
+    return words, False, language
+
+
+def ask_server(audio):
+    """the vocals written down by the server set in the environment"""
+    env = os.environ
+    model = env.get("STEMKIT_TRANSCRIBE_MODEL", "").strip()
+    key = env.get("STEMKIT_TRANSCRIBE_KEY", "").strip()
+    try:
+        timeout = float(env.get("STEMKIT_TRANSCRIBE_TIMEOUT") or 600)
+    except ValueError:
+        timeout = 600.0
+    wav = io.BytesIO()
+    with wave.open(wav, "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(SAMPLE_RATE)
+        f.writeframes((np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes())
+    boundary = uuid.uuid4().hex
+    fields = [("model", model or "whisper-1"), ("response_format", "verbose_json"),
+              ("timestamp_granularities[]", "word"), ("timestamp_granularities[]", "segment")]
+    body = b"".join(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in fields
+    )
+    body += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="vocals.wav"\r\n'
+             "Content-Type: audio/wav\r\n\r\n").encode()
+    body += wav.getvalue() + f"\r\n--{boundary}--\r\n".encode()
+    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    request = urllib.request.Request(server_endpoint(env["STEMKIT_TRANSCRIBE_URL"]), data=body, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            reply = json.load(response)
+    except urllib.error.HTTPError as err:
+        raise RuntimeError(f"the transcription server answered {err.code}") from err
+    except json.JSONDecodeError as err:
+        raise RuntimeError("the transcription server did not answer with JSON") from err
+    except OSError as err:  # refused, unreachable, timed out
+        raise RuntimeError(f"no answer from the transcription server ({getattr(err, 'reason', None) or err})") from err
+    if not isinstance(reply, dict) or not ("segments" in reply or "words" in reply):
+        raise RuntimeError("the transcription server gave no times (it needs response_format verbose_json)")
+    return (*server_words(reply), model or "Transcription server")
+
+
+def listen(audio, args, device, pct, span):
+    """the words in the vocals: (words, whether their times were heard,
+    language, what heard them). The server first, then Whisper here"""
+    if args.server:
+        try:
+            emit(type="progress", stage="separate", pct=pct, message="Waiting for the transcription server")
+            return ask_server(audio)
+        except Exception as err:  # noqa: BLE001
+            if not args.whisper:
+                raise
+            emit(type="progress", stage="separate", pct=pct, message=f"Using Whisper here: {err}")
+    emit(type="progress", stage="separate", pct=pct, message="Loading the transcription model")
+    whisper = Whisper(args.ckpt_dir, device)
+    emit(type="progress", stage="separate", pct=pct + 3, message="Writing down the words from the vocals")
+    words, language = whisper.transcribe(
+        audio, lambda frac: emit(type="progress", stage="separate", pct=pct + 3 + int(frac * (span - 3)))
+    )
+    return words, True, language, WHISPER_LABEL
+
+
+def server_lines(words, audio, args, device, duration):
+    """a transcript whose words were only spread over their lines: the lines
+    kept, the words timed by wav2vec2 where it can spell them"""
+    groups = {}
+    for w in words:
+        groups.setdefault(w["line"], []).append(w)
+    lines = [line for group in groups.values() for line in transcript_lines(group)]
+    if spellable([l["text"] for l in lines]) >= 0.67:
+        try:
+            emit(type="progress", stage="separate", pct=70, message="Lining up the words")
+            em = emissions(load_model(args.ckpt_dir, device), audio,
+                           lambda frac: emit(type="progress", stage="separate", pct=70 + int(frac * 25)))
+            return align_synced(em, [(l["start"], l["text"]) for l in lines], duration, lambda frac: None), True
+        except Exception as err:  # noqa: BLE001
+            emit(type="progress", stage="separate", pct=95, message=f"Word timing skipped: {err}")
+    for line in lines:
+        line["estimated"] = True
+    return lines, False
+
+
 # ---------- main ----------
 
 
@@ -897,7 +1028,10 @@ def main():
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--duration", type=float, default=0.0)
     parser.add_argument("--whisper", action="store_true", help="Whisper is downloaded: use it where it helps")
+    parser.add_argument("--server", action="store_true", help="ask the server in STEMKIT_TRANSCRIBE_URL first")
     args = parser.parse_args()
+    args.server = args.server and bool(os.environ.get("STEMKIT_TRANSCRIBE_URL", "").strip())
+    can_listen = args.whisper or args.server
 
     started = time.time()
     record = {}
@@ -911,7 +1045,7 @@ def main():
     duration = args.duration or float(record.get("duration") or 0)
     transcribe_only = not args.lyrics
 
-    if transcribe_only and not (args.vocals and args.whisper):
+    if transcribe_only and not (args.vocals and can_listen):
         fail("No lyrics to show: none were found and the vocals cannot be transcribed")
 
     device = "cpu"
@@ -927,47 +1061,45 @@ def main():
             emit(type="progress", stage="separate", pct=0, message=f"Could not read the vocals: {err}")
             mono = None
 
-    # Whisper: for a transcription, or for lyrics the English model can't spell
+    # a transcription, or lyrics the English model can't spell
     heard, language = [], None
-    use_whisper = args.whisper and mono is not None and (transcribe_only or spellable(raw) < 0.67)
-    whisper = None
-    whisper_error = None
-    if args.whisper and mono is not None:
+    word_times, heard_by = True, WHISPER_LABEL
+    listen_error = None
+    if can_listen and mono is not None:
         try:
-            if use_whisper:
-                emit(type="progress", stage="separate", pct=2, message="Loading the transcription model")
-                whisper = Whisper(args.ckpt_dir, device)
-                emit(type="progress", stage="separate", pct=5, message="Writing down the words from the vocals")
-                heard, language = whisper.transcribe(
-                    mono, lambda frac: emit(type="progress", stage="separate", pct=5 + int(frac * 60))
-                )
+            if transcribe_only or spellable(raw) < 0.67:
+                heard, word_times, language, heard_by = listen(mono, args, device, 2, 63)
         except Exception as err:  # noqa: BLE001
             emit(type="progress", stage="separate", pct=65, message=f"Transcription skipped: {err}")
-            whisper_error = str(err) or type(err).__name__
+            listen_error = str(err) or type(err).__name__
             heard = []
         # Whisper is the bigger of the two models: let it go before wav2vec2
         # loads, so a small box holds one at a time
-        whisper = None
         free_memory()
 
     if transcribe_only:
-        if whisper_error:
-            fail(f"Transcription failed: {whisper_error}")
+        if listen_error:
+            fail(f"Transcription failed: {listen_error}")
         if not heard:
             fail("No words could be heard in the vocals")
-        lines = transcript_lines(heard)
+        if word_times:
+            lines = transcript_lines(heard)
+        else:
+            lines, matched = server_lines(heard, mono, args, device, duration)
+            if matched:
+                heard_by = f"{heard_by} + {MODEL_LABEL}"
         result = {
             "source": "Transcribed",
             "instrumental": False,
             "synced": False,
-            "aligned": True,
+            "aligned": any(not l.get("estimated") for l in lines),
             "transcribed": True,
             "language": language,
             "lines": lines,
-            "model": WHISPER_LABEL,
+            "model": heard_by,
         }
         write(args.out, result)
-        emit(type="done", lines=len(lines), estimated=0, seconds=round(time.time() - started, 1), device=device)
+        emit(type="done", lines=len(lines), estimated=sum(1 for l in lines if l.get("estimated")), seconds=round(time.time() - started, 1), device=device)
         return
 
     # wav2vec2 for everything it can spell
@@ -1003,22 +1135,18 @@ def main():
         # Whisper can place them below
         lines = [{"text": l, "words": []} for l in raw]
 
-    # second opinion from Whisper on whatever wav2vec2 could not follow
+    # second opinion on whatever wav2vec2 could not follow
     guided = 0
-    if args.whisper and mono is not None:
+    if can_listen and mono is not None:
         weak = [l for l in lines if l.get("estimated") or not l.get("words")]
         if weak and not heard and len(weak) >= max(2, len(lines) // 5):
             try:
                 emit(type="progress", stage="separate", pct=90, message="Listening again for the lines that were missed")
                 model = None  # wav2vec2 is done: make room
                 free_memory()
-                whisper = Whisper(args.ckpt_dir, device)
-                heard, language = whisper.transcribe(
-                    mono, lambda frac: emit(type="progress", stage="separate", pct=90 + int(frac * 8))
-                )
+                heard, word_times, language, heard_by = listen(mono, args, device, 90, 8)
             except Exception as err:  # noqa: BLE001
                 emit(type="progress", stage="separate", pct=98, message=f"Second listen skipped: {err}")
-            whisper = None
             free_memory()
         if heard:
             guided = apply_guided(lines, heard, only_estimated=bool(len(em)))
@@ -1028,7 +1156,7 @@ def main():
     if len(em):
         models.append(MODEL_LABEL)
     if guided:
-        models.append(WHISPER_LABEL)
+        models.append(heard_by)
     result = {
         "source": "LRCLIB",
         "id": record.get("id"),

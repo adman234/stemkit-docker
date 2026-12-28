@@ -2,9 +2,15 @@
 check against the singing, window cutting for Whisper, and lining Whisper's
 words up against the lyrics."""
 
+import json
+import os
 import sys
+import threading
+import types
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -183,6 +189,91 @@ class DecoderTest(unittest.TestCase):
         self.assertTrue(la.made_up("ご視聴ありがとうございました。", 10.0))
         self.assertFalse(la.made_up("Thank you.", 1.5))
         self.assertFalse(la.made_up("Thank you for the music", 14.0))
+
+
+class ServerTest(unittest.TestCase):
+    """a transcription server in place of the Whisper here"""
+
+    def serve(self, status, reply):
+        seen = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen["path"] = self.path
+                seen["key"] = self.headers.get("Authorization")
+                seen["body"] = self.rfile.read(int(self.headers["Content-Length"]))
+                data = reply if isinstance(reply, bytes) else json.dumps(reply).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        env = {"STEMKIT_TRANSCRIBE_URL": f"http://127.0.0.1:{server.server_port}", "STEMKIT_TRANSCRIBE_KEY": "abc",
+               "STEMKIT_TRANSCRIBE_MODEL": "", "STEMKIT_TRANSCRIBE_TIMEOUT": "5", "no_proxy": "127.0.0.1"}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return seen
+
+    def test_endpoint_is_completed(self):
+        want = "http://box:9000/v1/audio/transcriptions"
+        for given in ("box:9000", "http://box:9000/", "http://box:9000/v1", want):
+            self.assertEqual(la.server_endpoint(given), want)
+
+    def test_word_times_are_used(self):
+        seen = self.serve(200, {"language": "en", "words": [{"word": " Hello", "start": 1.0, "end": 1.4}], "segments": []})
+        words, timed, language, _ = la.ask_server(np.zeros(1600, np.float32))
+        self.assertEqual(words, [{"start": 1.0, "end": 1.4, "text": "Hello"}])
+        self.assertTrue(timed)
+        self.assertEqual(language, "en")
+        self.assertEqual(seen["path"], "/v1/audio/transcriptions")
+        self.assertEqual(seen["key"], "Bearer abc")
+        self.assertIn(b"RIFF", seen["body"])
+
+    def test_line_times_are_spread_and_noise_dropped(self):
+        words, timed, _ = la.server_words({"segments": [
+            {"start": 1.0, "end": 3.0, "text": "Hello\nthere"},
+            {"start": 4.0, "end": 9.0, "text": "Thank you."},
+            {"start": 9.0, "end": 10.0, "text": "\u266a"},
+            {"start": 10.0, "end": 11.0, "text": "\u541b\u306e"}]})
+        self.assertFalse(timed)
+        self.assertEqual([w["text"] for w in words], ["Hello", "there", "\u541b", "\u306e"])
+        self.assertEqual((words[0]["start"], words[1]["end"]), (1.0, 3.0))
+        self.assertEqual([w["line"] for w in words], [0, 0, 3, 3])
+
+    def test_lines_keep_their_breaks_without_an_aligner(self):
+        words, _, _ = la.server_words({"segments": [
+            {"start": 1.0, "end": 2.0, "text": "one two"}, {"start": 2.0, "end": 3.0, "text": "three four"}]})
+        args = types.SimpleNamespace(ckpt_dir="nowhere")
+        with mock.patch.object(la, "load_model", side_effect=OSError("no model")), mock.patch.object(la, "emit"):
+            lines, matched = la.server_lines(words, None, args, "cpu", 10.0)
+        self.assertFalse(matched)
+        self.assertEqual([l["text"] for l in lines], ["one two", "three four"])
+        self.assertTrue(all(l["estimated"] for l in lines))
+
+    def test_errors_are_plain(self):
+        for status, reply, text in ((500, {}, "answered 500"), (200, b"<html>", "JSON"), (200, {"text": "hi"}, "no times")):
+            self.serve(status, reply)
+            with self.assertRaisesRegex(RuntimeError, text):
+                la.ask_server(np.zeros(1600, np.float32))
+
+    def test_whisper_here_takes_over(self):
+        self.serve(503, {})
+        audio = np.zeros(1600, np.float32)
+        with mock.patch.object(la, "emit"), mock.patch.object(la, "Whisper") as whisper:
+            whisper.return_value.transcribe.return_value = ([{"start": 0, "end": 1, "text": "la"}], "en")
+            args = types.SimpleNamespace(server=True, whisper=True, ckpt_dir="x")
+            self.assertEqual(la.listen(audio, args, "cpu", 2, 63)[3], la.WHISPER_LABEL)
+            args.whisper = False
+            with self.assertRaisesRegex(RuntimeError, "answered 503"):
+                la.listen(audio, args, "cpu", 2, 63)
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ import {
   ensureModel,
   modelError,
   modelReady,
+  transcribeServerUp,
   getStatus,
   hasGpuAcceleration,
   lyricsAlignScript,
@@ -415,7 +416,8 @@ export interface LyricsRequest {
 
 /* finds the lyrics for a song on LRCLIB and times them to its vocals stem.
    When nothing is found and the song has a vocals stem, the words are
-   written down from the vocals with Whisper instead. A request from the
+   written down from the vocals instead, by the server in
+   STEMKIT_TRANSCRIBE_URL or by Whisper here. A request from the
    player can name the artist and track, pick a search result by id, or ask
    for a transcription outright */
 export async function findLyrics(videoId: string, request?: LyricsRequest): Promise<void> {
@@ -464,11 +466,13 @@ export async function findLyrics(videoId: string, request?: LyricsRequest): Prom
     const ok = vocals ? await ensureModel('lyrics', (pct) => status('Downloading the alignment model', Math.round(pct / 10))) : false
     // Whisper is fetched when it is needed (a transcription, or lyrics the
     // English aligner can't spell) and used as a second opinion whenever it
-    // is already here
-    const whisper = wantWhisper
+    // is already here. A transcription server that answers takes its place,
+    // and then Whisper is not downloaded
+    const server = !!vocals && (await transcribeServerUp())
+    const whisper = wantWhisper && !server
       ? await ensureModel('whisper', (pct) => status('Downloading the transcription model', 5 + Math.round(pct / 5)))
       : !!vocals && modelReady('whisper')
-    if (transcribe && !whisper) {
+    if (transcribe && !whisper && !server) {
       broadcast('lyrics:event', { videoId, notFound: true })
       return
     }
@@ -486,6 +490,7 @@ export async function findLyrics(videoId: string, request?: LyricsRequest): Prom
     ]
     if (record) args.push('--lyrics', lyricsSourcePath(videoId))
     if (whisper) args.push('--whisper')
+    if (server) args.push('--server')
     const onLine = (line: string): void => {
       if (!line.startsWith('{')) return
       try {
@@ -495,7 +500,7 @@ export async function findLyrics(videoId: string, request?: LyricsRequest): Prom
     }
     const run = (): Promise<void> =>
       runProcess({ videoId, tag: 'lyrics', cancelled: false, standalone: true }, venvPython(), args, { onLine })
-    if ((ok || whisper) && vocals) {
+    if ((ok || whisper || server) && vocals) {
       args.push('--vocals', vocals)
       await withEngine(run)
     } else {
