@@ -43,7 +43,7 @@
     },
     {
       "description": "Python stays on 3.11, in the image and in the unit tests alike: the pinned torch has no build for the newest Python. Raise this by hand together with torch",
-      "matchPackageNames": [
+      "matchDepNames": [
         "python"
       ],
       "allowedVersions": "<3.12"
