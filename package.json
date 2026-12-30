@@ -50,7 +50,7 @@
   },
   "version": "0.3.0",
   "overrides": {
-    "tar": "^8.1.5",
+    "tar": "^8.2.2",
     "minimatch@9": "^11.0.12",
     "minimatch@10": "^11.0.12",
     "semver@7": "^7.8.6"
