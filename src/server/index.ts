@@ -80,6 +80,7 @@ import {
   pruneUploads,
   saveUpload,
   songBusy,
+  restoreSetAside,
   sweepPartials,
   searchYouTube,
   startJob,
@@ -799,9 +800,11 @@ function authorized(req: IncomingMessage): boolean {
 const rejectedHosts = new Set<string>()
 
 const server = createServer((req, res) => {
-  const url = new URL(req.url ?? '/', 'http://localhost')
+  let url: URL
   let pathname: string
   try {
+    // throws for an address like "//", which must not take the server down
+    url = new URL(req.url ?? '/', 'http://localhost')
     pathname = decodeURIComponent(url.pathname)
   } catch {
     res.writeHead(400)
@@ -912,7 +915,9 @@ async function startup(): Promise<void> {
     console.log(`[stemkit] web UI on http://${HOST}:${PORT}${PASSWORD ? ' (password protected)' : ''}`)
   })
 
-  // nothing is running yet, so any half-written file is a leftover
+  // nothing is running yet, so any half-written file is a leftover, and a song
+  // still set aside belongs to a new split that never finished
+  restoreSetAside()
   sweepPartials()
   await detectTools()
   // needs ffmpeg, so it waits for the tools; the split engine can be missing

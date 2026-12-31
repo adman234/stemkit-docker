@@ -24,6 +24,7 @@ import {
 } from '../shared/engines'
 import { broadcast } from './events'
 import { STEM_FORMAT, compressStem, flacCopy } from './storage'
+import { dropAside, listAside, restoreAside, setAside } from './aside'
 import {
   chordsScript,
   ensureModel,
@@ -39,6 +40,7 @@ import {
   notesMuscriptorScript,
   roformerScript,
   separateScript,
+  songsDir,
   userDataDir,
   venvPython,
   venvYtDlp,
@@ -743,8 +745,9 @@ function legacySplit(stems?: string[]): SplitOptions {
 }
 
 /* The part both entry points share: returns true when the library already
-   holds this split, after telling the client so, and otherwise clears out
-   any older split of the same song and makes its folder */
+   holds this split, after telling the client so, and otherwise sets any
+   older split of the same song aside and makes its folder. The older one is
+   deleted when the new split is in the library, and comes back if it is not */
 function reuseOrPrepare(videoId: string, tag: string, expected: string[], picture: 'video' | 'thumbnail'): boolean {
   const existing = loadSongs().find((s) => s.videoId === videoId)
   const covered =
@@ -762,9 +765,27 @@ function reuseOrPrepare(videoId: string, tag: string, expected: string[], pictur
     send({ kind: 'done', data: { videoId, song } })
     return true
   }
-  if (existing) rmSync(songDir(videoId), { recursive: true, force: true })
+  if (existing) setAside(songsDir(), videoId)
   mkdirSync(songDir(videoId), { recursive: true })
   return false
+}
+
+/* a split that failed or was cancelled: the song is what it was before. One
+   removed from the library in the meantime stays removed */
+function undoPrepare(videoId: string): void {
+  if (loadSongs().some((s) => s.videoId === videoId)) restoreAside(songsDir(), videoId)
+  else dropAside(songsDir(), videoId)
+}
+
+/* Songs a restart or a crash left set aside. Run at startup, before any job */
+export function restoreSetAside(): void {
+  for (const videoId of listAside(songsDir())) {
+    const song = loadSongs().find((s) => s.videoId === videoId)
+    // the new split made it into the library just before the end
+    if (song && song.stems?.length && stemsPresent(videoId, song.stems)) dropAside(songsDir(), videoId)
+    else undoPrepare(videoId)
+    console.log(`[storage] cleaned up after an unfinished split of ${videoId}`)
+  }
 }
 
 /* decodes the song's audio to the 44.1 kHz WAV every engine reads */
@@ -870,6 +891,7 @@ async function splitMix(
       ...(meta.album ? { album: meta.album } : {}),
       ...(meta.source ? { source: meta.source } : {})
     })
+    dropAside(songsDir(), videoId)
     send({ kind: 'done', data: { videoId, song: songs[0] } })
     // the playback copies are not worth making the split wait for
     void buildPreviews(videoId, expected)
@@ -989,9 +1011,11 @@ export async function startJob(
     await splitMix(job, options, picture, { ...meta, addedAt, startedAt })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
+    // a cancelled job was put back by cancelJob, and another may be running by now
+    if (alive(job)) undoPrepare(videoId)
     if (message !== 'cancelled') send({ kind: 'failed', data: { videoId, message } })
   } finally {
-    jobs.delete(videoId)
+    if (jobs.get(videoId) === job) jobs.delete(videoId)
   }
 }
 
@@ -1093,9 +1117,11 @@ export async function startLocalJob(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
+    // a cancelled job was put back by cancelJob, and another may be running by now
+    if (alive(job)) undoPrepare(videoId)
     if (message !== 'cancelled') send({ kind: 'failed', data: { videoId, message } })
   } finally {
-    jobs.delete(videoId)
+    if (jobs.get(videoId) === job) jobs.delete(videoId)
   }
 }
 
@@ -1411,6 +1437,7 @@ export function cancelJob(videoId?: string): void {
     } catch {}
     jobs.delete(job.videoId)
     rmSync(songDir(job.videoId), { recursive: true, force: true })
+    undoPrepare(job.videoId)
     send({ kind: 'failed', data: { videoId: job.videoId, message: 'Cancelled' } })
   }
 }
